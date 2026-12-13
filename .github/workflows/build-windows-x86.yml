@@ -69,10 +69,50 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
 
       - name: Setup Qt
+        id: qt1
+        continue-on-error: true
         uses: jurplel/install-qt-action@v4
         with:
           aqtsource: 'git+https://github.com/streetpea/aqtinstall.git'
           version: "6.12.*"
+          host: 'windows'
+          target: 'desktop'
+          modules: 'qtwebengine qtpositioning qtwebchannel qtwebsockets qtserialport'
+
+      - name: Qt versions on the mirror (diagnostics)
+        if: steps.qt1.outcome == 'failure'
+        continue-on-error: true
+        run: |
+          python -m aqt list-qt windows desktop
+          python -m aqt list-qt windows desktop --arch 6.11.0
+
+      - name: Setup Qt 6.11 (fallback)
+        id: qt2
+        if: steps.qt1.outcome == 'failure'
+        continue-on-error: true
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.11.*"
+          host: 'windows'
+          target: 'desktop'
+          modules: 'qtwebengine qtpositioning qtwebchannel qtwebsockets qtserialport'
+
+      - name: Setup Qt 6.10 (fallback)
+        id: qt3
+        if: steps.qt1.outcome == 'failure' && steps.qt2.outcome == 'failure'
+        continue-on-error: true
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.10.*"
+          host: 'windows'
+          target: 'desktop'
+          modules: 'qtwebengine qtpositioning qtwebchannel qtwebsockets qtserialport'
+
+      - name: Setup Qt 6.9 (fallback)
+        if: steps.qt1.outcome == 'failure' && steps.qt2.outcome == 'failure' && steps.qt3.outcome == 'failure'
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: "6.9.*"
           host: 'windows'
           target: 'desktop'
           modules: 'qtwebengine qtpositioning qtwebchannel qtwebsockets qtserialport'
