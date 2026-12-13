@@ -12,6 +12,9 @@
 #include "../../lib/src/utils.h"
 
 #include <QKeyEvent>
+#include <QFile>
+#include <QDir>
+#include <QDateTime>
 #include <QMutexLocker>
 #include <QtMath>
 #include <atomic>
@@ -471,7 +474,7 @@ StreamSession::StreamSession(const StreamSessionConnectInfo &connect_info, QObje
 	chiaki_connect_info.host = host_str.constData();
 	chiaki_connect_info.video_profile = connect_info.video_profile;
 	chiaki_connect_info.video_profile_auto_downgrade = true;
-	chiaki_connect_info.enable_keyboard = false;
+	chiaki_connect_info.enable_keyboard = qEnvironmentVariable("CHIAKI_KB", "1") != "0";   // ARK bot: PS5 text input
 	chiaki_connect_info.enable_idr_on_fec_failure = connect_info.enable_idr_on_fec_failure;
 	chiaki_connect_info.enable_dualsense = connect_info.enable_dualsense;
 	chiaki_connect_info.packet_loss_max = connect_info.packet_loss_max;
@@ -2380,10 +2383,55 @@ void StreamSession::PushHapticsFrame(uint8_t *buf, size_t buf_size)
 	}
 }
 
+// ARK bot: text injection into the PS5 keyboard. When the console opens its keyboard, a prepared text (file
+// %TEMP%/chiaki_kb.txt or CHIAKI_KB_FILE, one-shot) is sent and accepted. Every keyboard event is logged to
+// %TEMP%/chiaki_kb_log.txt. The send runs on the Qt thread (the ctrl thread holds its mutex while dispatching).
+static void ChiakiKbLog(const QString &line)
+{
+	QFile lf(QDir::tempPath() + "/chiaki_kb_log.txt");
+	if(lf.open(QIODevice::Append | QIODevice::Text))
+	{
+		lf.write((QDateTime::currentDateTime().toString("HH:mm:ss.zzz") + "  " + line + "\n").toUtf8());
+		lf.close();
+	}
+}
+
 void StreamSession::Event(ChiakiEvent *event)
 {
 	switch(event->type)
 	{
+		case CHIAKI_EVENT_KEYBOARD_OPEN: {
+			QString cur = event->keyboard.text_str ? QString::fromUtf8(event->keyboard.text_str) : QString();
+			ChiakiKbLog("KEYBOARD_OPEN text='" + cur + "'");
+			QMetaObject::invokeMethod(this, [this]() {
+				QString path = qEnvironmentVariable("CHIAKI_KB_FILE", QDir::tempPath() + "/chiaki_kb.txt");
+				QFile f(path);
+				if(!f.exists())
+				{
+					ChiakiKbLog("no text file " + path);
+					return;
+				}
+				QByteArray t;
+				if(f.open(QIODevice::ReadOnly))
+				{
+					t = f.readAll().trimmed();
+					f.close();
+				}
+				f.remove();
+				if(t.isEmpty())
+					return;
+				ChiakiErrorCode e1 = chiaki_session_keyboard_set_text(&session, t.constData());
+				ChiakiErrorCode e2 = chiaki_session_keyboard_accept(&session);
+				ChiakiKbLog(QString("sent '%1' set=%2 accept=%3").arg(QString::fromUtf8(t)).arg((int)e1).arg((int)e2));
+			}, Qt::QueuedConnection);
+			break;
+		}
+		case CHIAKI_EVENT_KEYBOARD_TEXT_CHANGE:
+			ChiakiKbLog("KEYBOARD_TEXT_CHANGE text='" + (event->keyboard.text_str ? QString::fromUtf8(event->keyboard.text_str) : QString()) + "'");
+			break;
+		case CHIAKI_EVENT_KEYBOARD_REMOTE_CLOSE:
+			ChiakiKbLog("KEYBOARD_REMOTE_CLOSE");
+			break;
 		case CHIAKI_EVENT_CONNECTED:
 			connect_timer.invalidate();
 			connected = true;

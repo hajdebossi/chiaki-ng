@@ -2,9 +2,11 @@ name: Build chiaki-ng Windows x86_64 (VC)
 
 on:
   workflow_dispatch:
+  push:
+    branches: [ ark-kb ]
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-win_x64:
@@ -203,13 +205,22 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Publish the portable zip as a pre-release (ark-kb)
+        if: github.ref == 'refs/heads/ark-kb'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "ark-kb-${{ github.run_number }}" "${{ env.RELEASE_PACKAGE_PATH }}" --prerelease --target "${{ github.sha }}" --title "ark-kb build ${{ github.run_number }}" --notes "chiaki-ng + PS5 keyboard text input (text file chiaki_kb.txt in TEMP)" --repo "${{ github.repository }}"
+
       - name: Compile .ISS to .EXE Installer
+        if: github.ref != 'refs/heads/ark-kb'
         uses: Minionguyjpro/Inno-Setup-Action@v1.2.9
         with:
           path: "scripts/chiaki-ng.iss"
           options: /O+
 
       - name: Upload chiaki-ng Artifact
+        if: github.ref != 'refs/heads/ark-kb'
         uses: actions/upload-artifact@v7
         with:
           name: chiaki-ng-win_x64-VC-installer.zip
