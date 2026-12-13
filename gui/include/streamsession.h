@@ -3,6 +3,9 @@
 #ifndef CHIAKI_STREAMSESSION_H
 #define CHIAKI_STREAMSESSION_H
 
+#include <QPointer>
+#include <QTimer>
+#include <QInputDialog>
 #include <chiaki/session.h>
 #include <chiaki/opusdecoder.h>
 #include <chiaki/opusencoder.h>
@@ -162,6 +165,13 @@ class StreamSession : public QObject
 
 	private:
 		QString kb_pending_text;   // ARK bot: text sent to the PS5 keyboard, waiting for the accept
+		bool kb_open = false;      // ARK bot: the PS5 keyboard is open (KEYBOARD_OPEN .. close/accept/reject)
+		qint64 kb_open_ms = 0;
+		QTimer *kb_poll = nullptr;
+		QPointer<QInputDialog> kb_dialog;
+		void KbSend(const QByteArray &t);
+		void KbPoll();
+		void KbDone(const QString &why);
 
 		SessionLog log;
 		ChiakiSession session;

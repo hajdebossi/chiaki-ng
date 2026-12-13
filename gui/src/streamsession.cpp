@@ -16,6 +16,8 @@
 #include <QDir>
 #include <QDateTime>
 #include <QTimer>
+#include <QInputDialog>
+#include <QLineEdit>
 #include <QMutexLocker>
 #include <QtMath>
 #include <atomic>
@@ -2397,6 +2399,129 @@ static void ChiakiKbLog(const QString &line)
 	}
 }
 
+static QString KbTextPath() { return qEnvironmentVariable("CHIAKI_KB_FILE", QDir::tempPath() + "/chiaki_kb.txt"); }
+static QString KbCancelPath() { return QDir::tempPath() + "/chiaki_kb_cancel.txt"; }
+
+static bool KbTake(QByteArray &t)   // the one-shot text file: read it and remove it
+{
+	QFile f(KbTextPath());
+	if(!f.exists())
+		return false;
+	if(f.open(QIODevice::ReadOnly))
+	{
+		t = f.readAll().trimmed();
+		f.close();
+	}
+	f.remove();
+	return !t.isEmpty();
+}
+
+void StreamSession::KbSend(const QByteArray &t)
+{
+	kb_pending_text = QString::fromUtf8(t);
+	ChiakiErrorCode e1 = chiaki_session_keyboard_set_text(&session, t.constData());
+	ChiakiKbLog(QString("sent '%1' set=%2").arg(kb_pending_text).arg((int)e1));
+	// accept when the console confirms the text (KEYBOARD_TEXT_CHANGE), at the latest after 600 ms
+	QTimer::singleShot(600, this, [this]() {
+		if(kb_pending_text.isEmpty())
+			return;
+		kb_pending_text.clear();
+		ChiakiErrorCode e2 = chiaki_session_keyboard_accept(&session);
+		ChiakiKbLog(QString("accept (timer) = %1").arg((int)e2));
+		KbDone("accepted (timer)");
+	});
+}
+
+void StreamSession::KbDone(const QString &why)
+{
+	if(kb_open)
+		ChiakiKbLog("keyboard done: " + why);
+	kb_open = false;
+	if(kb_poll)
+		kb_poll->stop();
+	if(kb_dialog)
+	{
+		QInputDialog *d = kb_dialog;
+		kb_dialog.clear();
+		d->disconnect(this);
+		d->close();
+		d->deleteLater();
+	}
+}
+
+// While the PS5 keyboard is open: a text file (the bot, also one written AFTER the keyboard opened) is sent, a cancel
+// file closes the keyboard, and without a file for 1.5 s a small text box lets the user type on the PC keyboard.
+void StreamSession::KbPoll()
+{
+	if(!kb_open)
+	{
+		if(kb_poll)
+			kb_poll->stop();
+		return;
+	}
+	if(QFile::exists(KbCancelPath()))
+	{
+		QFile::remove(KbCancelPath());
+		kb_pending_text.clear();
+		ChiakiErrorCode e = chiaki_session_keyboard_reject(&session);
+		ChiakiKbLog(QString("cancel file -> reject = %1").arg((int)e));
+		KbDone("cancelled (file)");
+		return;
+	}
+	if(!kb_pending_text.isEmpty())
+		return;
+	QByteArray t;
+	if(KbTake(t))
+	{
+		if(kb_dialog)
+		{
+			QInputDialog *d = kb_dialog;
+			kb_dialog.clear();
+			d->disconnect(this);
+			d->close();
+			d->deleteLater();
+		}
+		KbSend(t);
+		return;
+	}
+	if(kb_dialog || qEnvironmentVariable("CHIAKI_KB_DIALOG", "1") == "0")
+		return;
+	if(QDateTime::currentMSecsSinceEpoch() - kb_open_ms < 1500)
+		return;
+	QInputDialog *d = new QInputDialog();
+	d->setWindowTitle("PS5 keyboard - chiaki");
+	d->setLabelText("Text for the PS5 (Enter = send, Esc = cancel):");
+	d->setTextValue(QString());
+	d->setWindowFlag(Qt::WindowStaysOnTopHint, true);
+	d->setAttribute(Qt::WA_DeleteOnClose, false);
+	connect(d, &QInputDialog::accepted, this, [this, d]() {
+		QByteArray txt = d->textValue().toUtf8();
+		kb_dialog.clear();
+		d->deleteLater();
+		ChiakiKbLog("text box: '" + QString::fromUtf8(txt) + "'");
+		if(txt.isEmpty())
+		{
+			ChiakiErrorCode e = chiaki_session_keyboard_reject(&session);
+			ChiakiKbLog(QString("text box empty -> reject = %1").arg((int)e));
+			KbDone("text box empty");
+			return;
+		}
+		KbSend(txt);
+	});
+	connect(d, &QInputDialog::rejected, this, [this, d]() {
+		kb_dialog.clear();
+		d->deleteLater();
+		ChiakiErrorCode e = chiaki_session_keyboard_reject(&session);
+		ChiakiKbLog(QString("text box cancelled -> reject = %1").arg((int)e));
+		KbDone("text box cancelled");
+	});
+	kb_dialog = d;
+	d->show();
+	d->raise();
+	d->activateWindow();
+	ChiakiKbLog("text box shown");
+}
+
 void StreamSession::Event(ChiakiEvent *event)
 {
 	switch(event->type)
@@ -2405,33 +2530,17 @@ void StreamSession::Event(ChiakiEvent *event)
 			QString cur = event->keyboard.text_str ? QString::fromUtf8(event->keyboard.text_str) : QString();
 			ChiakiKbLog("KEYBOARD_OPEN text='" + cur + "'");
 			QMetaObject::invokeMethod(this, [this]() {
-				QString path = qEnvironmentVariable("CHIAKI_KB_FILE", QDir::tempPath() + "/chiaki_kb.txt");
-				QFile f(path);
-				if(!f.exists())
+				kb_open = true;
+				kb_open_ms = QDateTime::currentMSecsSinceEpoch();
+				kb_pending_text.clear();
+				if(!kb_poll)
 				{
-					ChiakiKbLog("no text file " + path);
-					return;
+					kb_poll = new QTimer(this);
+					kb_poll->setInterval(150);
+					connect(kb_poll, &QTimer::timeout, this, &StreamSession::KbPoll);
 				}
-				QByteArray t;
-				if(f.open(QIODevice::ReadOnly))
-				{
-					t = f.readAll().trimmed();
-					f.close();
-				}
-				f.remove();
-				if(t.isEmpty())
-					return;
-				kb_pending_text = QString::fromUtf8(t);
-				ChiakiErrorCode e1 = chiaki_session_keyboard_set_text(&session, t.constData());
-				ChiakiKbLog(QString("sent '%1' set=%2").arg(kb_pending_text).arg((int)e1));
-				// accept when the console confirms the text (KEYBOARD_TEXT_CHANGE), at the latest after 600 ms
-				QTimer::singleShot(600, this, [this]() {
-					if(kb_pending_text.isEmpty())
-						return;
-					kb_pending_text.clear();
-					ChiakiErrorCode e2 = chiaki_session_keyboard_accept(&session);
-					ChiakiKbLog(QString("accept (timer) = %1").arg((int)e2));
-				});
+				kb_poll->start();
+				KbPoll();                   // a text file already waiting -> sent at once
 			}, Qt::QueuedConnection);
 			break;
 		}
@@ -2444,11 +2553,13 @@ void StreamSession::Event(ChiakiEvent *event)
 				kb_pending_text.clear();
 				ChiakiErrorCode e2 = chiaki_session_keyboard_accept(&session);
 				ChiakiKbLog(QString("accept = %1").arg((int)e2));
+				KbDone("accepted");
 			}, Qt::QueuedConnection);
 			break;
 		}
 		case CHIAKI_EVENT_KEYBOARD_REMOTE_CLOSE:
 			ChiakiKbLog("KEYBOARD_REMOTE_CLOSE");
+			QMetaObject::invokeMethod(this, [this]() { KbDone("closed by the console"); }, Qt::QueuedConnection);
 			break;
 		case CHIAKI_EVENT_CONNECTED:
 			connect_timer.invalidate();
