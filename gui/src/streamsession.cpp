@@ -15,6 +15,7 @@
 #include <QFile>
 #include <QDir>
 #include <QDateTime>
+#include <QTimer>
 #include <QMutexLocker>
 #include <QtMath>
 #include <atomic>
@@ -2420,15 +2421,32 @@ void StreamSession::Event(ChiakiEvent *event)
 				f.remove();
 				if(t.isEmpty())
 					return;
+				kb_pending_text = QString::fromUtf8(t);
 				ChiakiErrorCode e1 = chiaki_session_keyboard_set_text(&session, t.constData());
-				ChiakiErrorCode e2 = chiaki_session_keyboard_accept(&session);
-				ChiakiKbLog(QString("sent '%1' set=%2 accept=%3").arg(QString::fromUtf8(t)).arg((int)e1).arg((int)e2));
+				ChiakiKbLog(QString("sent '%1' set=%2").arg(kb_pending_text).arg((int)e1));
+				// accept when the console confirms the text (KEYBOARD_TEXT_CHANGE), at the latest after 600 ms
+				QTimer::singleShot(600, this, [this]() {
+					if(kb_pending_text.isEmpty())
+						return;
+					kb_pending_text.clear();
+					ChiakiErrorCode e2 = chiaki_session_keyboard_accept(&session);
+					ChiakiKbLog(QString("accept (timer) = %1").arg((int)e2));
+				});
 			}, Qt::QueuedConnection);
 			break;
 		}
-		case CHIAKI_EVENT_KEYBOARD_TEXT_CHANGE:
-			ChiakiKbLog("KEYBOARD_TEXT_CHANGE text='" + (event->keyboard.text_str ? QString::fromUtf8(event->keyboard.text_str) : QString()) + "'");
+		case CHIAKI_EVENT_KEYBOARD_TEXT_CHANGE: {
+			QString cur = event->keyboard.text_str ? QString::fromUtf8(event->keyboard.text_str) : QString();
+			ChiakiKbLog("KEYBOARD_TEXT_CHANGE text='" + cur + "'");
+			QMetaObject::invokeMethod(this, [this, cur]() {
+				if(kb_pending_text.isEmpty() || cur != kb_pending_text)
+					return;
+				kb_pending_text.clear();
+				ChiakiErrorCode e2 = chiaki_session_keyboard_accept(&session);
+				ChiakiKbLog(QString("accept = %1").arg((int)e2));
+			}, Qt::QueuedConnection);
 			break;
+		}
 		case CHIAKI_EVENT_KEYBOARD_REMOTE_CLOSE:
 			ChiakiKbLog("KEYBOARD_REMOTE_CLOSE");
 			break;

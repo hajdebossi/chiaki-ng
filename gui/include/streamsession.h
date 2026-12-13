@@ -161,6 +161,8 @@ class StreamSession : public QObject
 	Q_PROPERTY(int framesLost READ GetFramesLost NOTIFY FramesLostChanged)
 
 	private:
+		QString kb_pending_text;   // ARK bot: text sent to the PS5 keyboard, waiting for the accept
+
 		SessionLog log;
 		ChiakiSession session;
 		ChiakiOpusDecoder opus_decoder;
