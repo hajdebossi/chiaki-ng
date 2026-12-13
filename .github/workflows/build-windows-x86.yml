@@ -77,7 +77,7 @@ jobs:
         uses: jurplel/install-qt-action@v4
         with:
           setup-python: false
-          version: "6.12.*"
+          version: "6.12.0"
           host: 'windows'
           target: 'desktop'
           modules: 'qtwebengine qtpositioning qtwebchannel qtwebsockets qtserialport'
