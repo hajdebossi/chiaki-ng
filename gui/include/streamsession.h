@@ -167,6 +167,7 @@ class StreamSession : public QObject
 		QString kb_pending_text;   // ARK bot: text sent to the PS5 keyboard, waiting for the accept
 		bool kb_open = false;      // ARK bot: the PS5 keyboard is open (KEYBOARD_OPEN .. close/accept/reject)
 		qint64 kb_open_ms = 0;
+		bool kb_hold = false;      // ARK bot: text set from chiaki_kb_hold.txt, accepted only on chiaki_kb_accept.txt
 		QTimer *kb_poll = nullptr;
 		QPointer<QInputDialog> kb_dialog;
 		void KbSend(const QByteArray &t);

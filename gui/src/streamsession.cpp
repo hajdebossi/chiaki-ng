@@ -2401,6 +2401,8 @@ static void ChiakiKbLog(const QString &line)
 
 static QString KbTextPath() { return qEnvironmentVariable("CHIAKI_KB_FILE", QDir::tempPath() + "/chiaki_kb.txt"); }
 static QString KbCancelPath() { return QDir::tempPath() + "/chiaki_kb_cancel.txt"; }
+static QString KbHoldPath() { return QDir::tempPath() + "/chiaki_kb_hold.txt"; }
+static QString KbAcceptPath() { return QDir::tempPath() + "/chiaki_kb_accept.txt"; }
 
 static bool KbTake(QByteArray &t)   // the one-shot text file: read it and remove it
 {
@@ -2437,6 +2439,7 @@ void StreamSession::KbDone(const QString &why)
 	if(kb_open)
 		ChiakiKbLog("keyboard done: " + why);
 	kb_open = false;
+	kb_hold = false;
 	if(kb_poll)
 		kb_poll->stop();
 	if(kb_dialog)
@@ -2468,7 +2471,48 @@ void StreamSession::KbPoll()
 		KbDone("cancelled (file)");
 		return;
 	}
+	if(QFile::exists(KbAcceptPath()))          // accept a held text (the bot checked it on screen first)
+	{
+		QFile::remove(KbAcceptPath());
+		if(kb_hold)
+		{
+			ChiakiErrorCode e = chiaki_session_keyboard_accept(&session);
+			ChiakiKbLog(QString("accept file -> accept = %1").arg((int)e));
+			kb_hold = false;
+			KbDone("accepted (file)");
+			return;
+		}
+		ChiakiKbLog("accept file without a held text - ignored");
+	}
 	if(!kb_pending_text.isEmpty())
+		return;
+	if(!kb_hold && QFile::exists(KbHoldPath()))   // set the text but do NOT accept (the bot checks it first)
+	{
+		QFile f(KbHoldPath());
+		QByteArray ht;
+		if(f.open(QIODevice::ReadOnly))
+		{
+			ht = f.readAll().trimmed();
+			f.close();
+		}
+		f.remove();
+		if(!ht.isEmpty())
+		{
+			if(kb_dialog)
+			{
+				QInputDialog *d = kb_dialog;
+				kb_dialog.clear();
+				d->disconnect(this);
+				d->close();
+				d->deleteLater();
+			}
+			kb_hold = true;
+			ChiakiErrorCode e1 = chiaki_session_keyboard_set_text(&session, ht.constData());
+			ChiakiKbLog(QString("held text '%1' set=%2 (waiting for the accept file)").arg(QString::fromUtf8(ht)).arg((int)e1));
+			return;
+		}
+	}
+	if(kb_hold)
 		return;
 	QByteArray t;
 	if(KbTake(t))
@@ -2531,6 +2575,7 @@ void StreamSession::Event(ChiakiEvent *event)
 			ChiakiKbLog("KEYBOARD_OPEN text='" + cur + "'");
 			QMetaObject::invokeMethod(this, [this]() {
 				kb_open = true;
+				kb_hold = false;
 				kb_open_ms = QDateTime::currentMSecsSinceEpoch();
 				kb_pending_text.clear();
 				if(!kb_poll)
